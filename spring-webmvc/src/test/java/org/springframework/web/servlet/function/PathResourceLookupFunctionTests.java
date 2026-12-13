@@ -128,6 +128,31 @@ class PathResourceLookupFunctionTests {
 		assertThat(function.apply(request)).isEmpty();
 	}
 
+	@Test  // CVE-2025-41242
+	void nonAsciiPathIsNotTruncatedIntoProtectedPath() throws Exception {
+		ClassPathResource location = new ClassPathResource("org/springframework/web/servlet/resource/");
+		assertThat(location.createRelative("META-INF/resources/webjars/foo/2.3/foo.txt").exists()).isTrue();
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", location);
+
+		// The low byte of each of these chars is the matching char of "META-INF"
+		String metaInf = "\u014d\u0145\u0154\u0141\u012d\u0149\u014e\u0146";
+		ServerRequest request = initRequest("GET", "/resources/" + metaInf + "/resources/webjars/foo/2.3/foo.tx%74");
+		assertThat(function.apply(request)).isEmpty();
+	}
+
+	@Test  // CVE-2025-41242
+	void encodedPathIsDecoded() throws Exception {
+		ClassPathResource location = new ClassPathResource("org/springframework/web/servlet/function/");
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", location);
+		ServerRequest request = initRequest("GET", "/resources/child/response.tx%74");
+
+		Optional<Resource> result = function.apply(request);
+		assertThat(result).isPresent();
+
+		File expected = new ClassPathResource("org/springframework/web/servlet/function/child/response.txt").getFile();
+		assertThat(result.get().getFile()).isEqualTo(expected);
+	}
+
 	private static Resource fileSystemLocation() throws Exception {
 		File dir = new ClassPathResource("org/springframework/web/servlet/function/child/").getFile();
 		return new FileSystemResource(dir.getPath() + "/");

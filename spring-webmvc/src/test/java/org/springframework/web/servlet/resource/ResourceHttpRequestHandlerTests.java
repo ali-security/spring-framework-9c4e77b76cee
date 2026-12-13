@@ -46,6 +46,7 @@ import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.testfixture.servlet.MockHttpServletRequest;
 import org.springframework.web.testfixture.servlet.MockHttpServletResponse;
 import org.springframework.web.testfixture.servlet.MockServletContext;
+import org.springframework.web.util.ServletRequestPathUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
@@ -400,6 +401,35 @@ public class ResourceHttpRequestHandlerTests {
 		this.response = new MockHttpServletResponse();
 		handler.handleRequest(this.request, this.response);
 		assertThat(this.response.getStatus()).isEqualTo(HttpStatus.NOT_FOUND.value());
+	}
+
+	@Test  // CVE-2025-41242
+	public void shouldNotResolveNonAsciiPathTruncatedIntoProtectedPath() throws Exception {
+		Resource location = new ClassPathResource("", getClass());
+		assertThat(location.createRelative("META-INF/resources/webjars/foo/2.3/foo.txt").exists()).isTrue();
+
+		ResourceHttpRequestHandler handler = new ResourceHttpRequestHandler();
+		handler.setLocations(Collections.singletonList(location));
+		handler.setServletContext(new TestServletContext());
+		handler.afterPropertiesSet();
+
+		// The low byte of each of these chars is the matching char of "META-INF"
+		String metaInf = "\u014d\u0145\u0154\u0141\u012d\u0149\u014e\u0146";
+		handleParsedPathRequest(handler, metaInf + "/resources/webjars/foo/2.3/foo.tx%74");
+		assertThat(this.response.getStatus()).isEqualTo(HttpStatus.NOT_FOUND.value());
+
+		// Encoded paths are still decoded and resolved
+		handleParsedPathRequest(handler, "test/foo.cs%73");
+		assertThat(this.response.getStatus()).isEqualTo(HttpStatus.OK.value());
+		assertThat(this.response.getContentAsString()).isEqualTo("h1 { color:red; }");
+	}
+
+	private void handleParsedPathRequest(ResourceHttpRequestHandler handler, String requestPath) throws Exception {
+		this.request = new MockHttpServletRequest("GET", "/" + requestPath);
+		ServletRequestPathUtils.parseAndCache(this.request);
+		this.request.setAttribute(HandlerMapping.PATH_WITHIN_HANDLER_MAPPING_ATTRIBUTE, requestPath);
+		this.response = new MockHttpServletResponse();
+		handler.handleRequest(this.request, this.response);
 	}
 
 	@Test

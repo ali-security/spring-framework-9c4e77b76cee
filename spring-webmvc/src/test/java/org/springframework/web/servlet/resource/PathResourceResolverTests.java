@@ -30,9 +30,11 @@ import org.springframework.core.io.UrlResource;
 import org.springframework.web.context.support.ServletContextResource;
 import org.springframework.web.testfixture.servlet.MockHttpServletRequest;
 import org.springframework.web.testfixture.servlet.MockServletContext;
+import org.springframework.web.util.ServletRequestPathUtils;
 import org.springframework.web.util.UrlPathHelper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.fail;
 
 /**
@@ -174,6 +176,58 @@ public class PathResourceResolverTests {
 		assertThat(location.getSavedRelativePath()).isEqualTo("%C3%84%20%3B%C3%A4.txt");
 	}
 
+	@Test  // CVE-2025-41242
+	public void relativePathDecodedWithoutTruncatingNonAsciiChars() {
+		TestClassPathResource location = new TestClassPathResource("test/");
+		List<TestClassPathResource> locations = Collections.singletonList(location);
+
+		this.resolver.resolveResource(initParsedPathRequest(), "T%C5%8Dky%C5%8D", locations, null);
+		assertThat(location.getSavedRelativePath()).isEqualTo("T\u014dky\u014d");
+
+		this.resolver.resolveResource(initParsedPathRequest(), "%20\u2019", locations, null);
+		assertThat(location.getSavedRelativePath()).isEqualTo(" \u2019");
+
+		String path = "%20\u015bp\u0159\u00ec\u0144\u0121";
+		this.resolver.resolveResource(initParsedPathRequest(), path, locations, null);
+		assertThat(location.getSavedRelativePath()).isEqualTo(" \u015bp\u0159\u00ec\u0144\u0121");
+
+		// The low byte of U+012E and U+012F is '.' and '/': they must be kept as is
+		path = "\u012e\u012e\u012ftestsecret/secret.tx%74";
+		this.resolver.resolveResource(initParsedPathRequest(), path, locations, null);
+		assertThat(location.getSavedRelativePath()).isEqualTo("\u012e\u012e\u012ftestsecret/secret.txt");
+	}
+
+	@Test  // CVE-2025-41242
+	public void relativePathWithInvalidEncodedSequence() {
+		List<TestClassPathResource> locations = Collections.singletonList(new TestClassPathResource("test/"));
+		for (String path : new String[] {"foo%2", "foo%", "%", "%zz", "%\uff12\uff45"}) {
+			assertThatIllegalArgumentException().isThrownBy(() ->
+					this.resolver.resolveResource(initParsedPathRequest(), path, locations, null));
+		}
+	}
+
+	@Test  // CVE-2025-41242
+	public void resolveNonAsciiPathNotTruncatedIntoProtectedPath() throws IOException {
+		Resource location = new ClassPathResource("", PathResourceResolver.class);
+		List<Resource> locations = Collections.singletonList(location);
+		assertThat(location.createRelative("META-INF/resources/webjars/foo/2.3/foo.txt").exists()).isTrue();
+
+		// The low byte of each of these chars is the matching char of "META-INF"
+		String path = "\u014d\u0145\u0154\u0141\u012d\u0149\u014e\u0146/resources/webjars/foo/2.3/foo.tx%74";
+		assertThat(this.resolver.resolveResource(initParsedPathRequest(), path, locations, null)).isNull();
+
+		// Encoded paths are still decoded
+		path = "test/bar.cs%73";
+		Resource actual = this.resolver.resolveResource(initParsedPathRequest(), path, locations, null);
+		assertThat(actual).isEqualTo(location.createRelative("test/bar.css"));
+	}
+
+	private static MockHttpServletRequest initParsedPathRequest() {
+		MockHttpServletRequest request = new MockHttpServletRequest("GET", "/");
+		ServletRequestPathUtils.parseAndCache(request);
+		return request;
+	}
+
 	private Resource getResource(String filePath) {
 		return new ClassPathResource("test/" + filePath, getClass());
 	}
@@ -195,6 +249,28 @@ public class PathResourceResolverTests {
 
 		@Override
 		public Resource createRelative(String relativePath) throws MalformedURLException {
+			this.relativePath = relativePath;
+			return this;
+		}
+	}
+
+
+	private static class TestClassPathResource extends ClassPathResource {
+
+		private String relativePath;
+
+
+		public TestClassPathResource(String path) {
+			super(path, PathResourceResolver.class);
+		}
+
+
+		public String getSavedRelativePath() {
+			return this.relativePath;
+		}
+
+		@Override
+		public Resource createRelative(String relativePath) {
 			this.relativePath = relativePath;
 			return this;
 		}

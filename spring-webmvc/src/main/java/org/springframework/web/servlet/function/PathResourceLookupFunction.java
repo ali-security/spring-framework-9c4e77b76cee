@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.function.Function;
@@ -74,7 +75,7 @@ class PathResourceLookupFunction implements Function<ServerRequest, Optional<Res
 			return Optional.empty();
 		}
 		if (!(this.location instanceof UrlResource)) {
-			path = UriUtils.decode(path, StandardCharsets.UTF_8);
+			path = uriDecode(path, StandardCharsets.UTF_8);
 		}
 
 		try {
@@ -170,6 +171,68 @@ class PathResourceLookupFunction implements Function<ServerRequest, Optional<Res
 		catch (Exception ex) {
 			return "";
 		}
+	}
+
+	/**
+	 * Decode the given encoded URI component value by replacing "<i>{@code %xy}</i>" sequences
+	 * by an hexadecimal representation of the character in the specified charset, letting other
+	 * characters unchanged.
+	 * <p>Unlike {@link UriUtils#decode(String, Charset)} in this version, non-ASCII
+	 * characters are not truncated to a single byte, which could otherwise turn them
+	 * into characters such as '.' or '/' after the path was validated (CVE-2025-41242).
+	 * @param source the encoded {@code String}
+	 * @param charset the character encoding to use to decode the "<i>{@code %xy}</i>" sequences
+	 * @return the decoded value
+	 * @throws IllegalArgumentException when the given source contains invalid encoded sequences
+	 */
+	private static String uriDecode(String source, Charset charset) {
+		int length = source.length();
+		int firstPercentIndex = source.indexOf('%');
+		if (length == 0 || firstPercentIndex < 0) {
+			return source;
+		}
+
+		StringBuilder output = new StringBuilder(length);
+		output.append(source, 0, firstPercentIndex);
+		byte[] bytes = null;
+		int i = firstPercentIndex;
+		while (i < length) {
+			char ch = source.charAt(i);
+			if (ch == '%') {
+				if (bytes == null) {
+					bytes = new byte[(length - i) / 3];
+				}
+
+				int pos = 0;
+				while (i + 2 < length && ch == '%') {
+					int u = hexDigit(source.charAt(i + 1));
+					int l = hexDigit(source.charAt(i + 2));
+					if (u == -1 || l == -1) {
+						throw new IllegalArgumentException("Invalid encoded sequence \"" + source.substring(i) + "\"");
+					}
+					bytes[pos++] = (byte) ((u << 4) + l);
+					i += 3;
+					if (i < length) {
+						ch = source.charAt(i);
+					}
+				}
+
+				if (i < length && ch == '%') {
+					throw new IllegalArgumentException("Incomplete trailing escape (%) pattern");
+				}
+
+				output.append(new String(bytes, 0, pos, charset));
+			}
+			else {
+				output.append(ch);
+				i++;
+			}
+		}
+		return output.toString();
+	}
+
+	private static int hexDigit(char ch) {
+		return (ch < 128 ? Character.digit(ch, 16) : -1);
 	}
 
 	private boolean isInvalidPath(String path) {
